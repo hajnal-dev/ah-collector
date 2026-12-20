@@ -1,0 +1,53 @@
+name: Collect auction house data
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"   # every 20 minutes: check for new data (Blizzard refreshes about hourly)
+  workflow_dispatch:          # manual start from the Actions tab
+
+concurrency:
+  group: ah-collector
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch previous data (data branch)
+        run: |
+          git clone --quiet --depth 1 --branch data "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" data || mkdir -p data
+          rm -rf data/.git
+
+      - name: Collect from the Blizzard API
+        env:
+          BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
+          BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
+          AH_REGION: eu
+          AH_HOUSES: "110:Alliance,117:Neutral"
+        run: python ah_collector.py --cloud
+
+      - name: Publish (only when there is new data)
+        run: |
+          if [ -f data/.changed ]; then
+            rm data/.changed
+            cd data
+            echo "collector.log" > .gitignore
+            git init -q -b data
+            git config user.name "AH Collector"
+            git config user.email "ah-collector@users.noreply.github.com"
+            git add -A
+            git commit -q -m "AH data $(date -u '+%Y-%m-%d %H:%M') UTC"
+            git push -q --force "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" data
+          else
+            echo "No new data, nothing to publish."
+          fi
